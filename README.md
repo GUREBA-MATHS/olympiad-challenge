@@ -39,5 +39,3 @@ Olympiad practice in Mathematics, Junior Science, Physics, Chemistry, Biology an
   - The site only contains the project URL and the public (anon / publishable) key. Every rule is enforced in the database.
 - **Question bank:** the owner imports it once from a private file in Admin → Import. That file is **not** part of this repository.
 - **Keep-alive:** `.github/workflows/keepalive.yml` calls the database once a day, so that the free project does not pause.
-
-The classic free archive (v1) is still available: https://gureba-maths.github.io/nmc-past-papers/question-bank/

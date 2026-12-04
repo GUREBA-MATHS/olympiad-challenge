@@ -545,6 +545,8 @@ body.oc-demo section:has(#papers){display:none}
 body.oc-gate .mainnav,body.oc-gate .modeswitch,body.oc-gate .menubtn,body.oc-gate #oc-acct{display:none}
 .fig.pending{min-height:60px;display:flex;align-items:center;justify-content:center;background:var(--bg);border-radius:10px}
 @media (max-width:760px){.oc-me .oc-un{display:none}.oc-acct .oc-out{display:none}}
+.mainnav a.oc-navout{color:var(--bad)}
+@media (min-width:1501px){.mainnav a.oc-navout{display:none}}
 
 /* ---- sign-in / register */
 .oc-gate-wrap{max-width:1060px;margin:0 auto;display:grid;grid-template-columns:1fr 1.05fr;gap:34px;align-items:start;padding:10px 0 40px}
@@ -2250,8 +2252,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     if (isTeacher()) items.unshift(['classes', 'My classes']);
     if (OC.user && OC.user.role === 'school_admin') items.unshift(['school', 'My school']);
     if (isStaff()) items.push(['admin', 'Admin']);
-    return items.map(function (n) { return '<a href="#/' + n[0] + '"' + (n[0] === p ? ' class="on" aria-current="page"' : '') + '>' + n[1] + '</a>'; }).join('');
+    return items.map(function (n) { return '<a href="#/' + n[0] + '"' + (n[0] === p ? ' class="on" aria-current="page"' : '') + '>' + n[1] + '</a>'; }).join('') +
+      '<a href="javascript:void 0" data-oc-logout class="oc-navout">Log out</a>';
   };
+  document.addEventListener('click', function (e) { if (e.target.closest('[data-oc-logout]')) { e.preventDefault(); logout(); } });
   OC.track = function (type, qid, data) { Tracker.push(type, qid, data); };
   // every practice answer goes to the server (exams are sent whole by examDone)
   OC.answer = function (id, ok, choice, x) {
@@ -2532,7 +2536,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       (u.access === 'full' && !isStaff() ? '<p class="oc-small">A new code adds its days on top of the time you have left in each of its subjects.</p>' : '') +
       (u.school && u.seat ? '<p class="oc-small">School seat at ' + esc(u.school.name) + ': ' + (Object.keys(u.school.subs || {}).map(function (k) { return short(k) + ' until ' + fmtDate(u.school.subs[k]); }).join(', ') || 'no licence yet') + '.</p>' : '') +
       '<div id="oc-codes"></div></div>' +
-      '<div class="oc-card"><h3>Account number</h3><div class="oc-ref">' + esc(u.ref) + '</div><p class="oc-small">Give this number when you pay or ask for help.</p>' + (isStaff() ? '' : '<h3 style="margin-top:16px">Request full access</h3><div id="oc-req"></div>') + '</div>' +
+      '<div class="oc-card"><h3>Account number</h3><div class="oc-ref">' + esc(u.ref) + '</div><p class="oc-small">Give this number when you pay or ask for help.</p><button type="button" class="btn ghost sm" data-oc-logout>Log out</button>' + (isStaff() ? '' : '<h3 style="margin-top:16px">Request full access</h3><div id="oc-req"></div>') + '</div>' +
       '</div>' +
       (u.role === 'student' || u.role === 'teacher' ? '<div class="oc-card" id="sections"><h3>' + (u.role === 'teacher' ? 'My subjects' : 'My sections') + '</h3><div id="oc-sec"></div></div>' : '') +
       '<div class="oc-cards"><div class="oc-card"><h3>Profile</h3><form class="oc-form" id="oc-pf">' +

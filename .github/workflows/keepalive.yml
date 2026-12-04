@@ -16,5 +16,5 @@ jobs:
           URL=$(echo "$CFG" | grep -o '"url": *"[^"]*"' | sed 's/"url": *"\([^"]*\)"/\1/')
           KEY=$(echo "$CFG" | grep -o '"key": *"[^"]*"' | sed 's/"key": *"\([^"]*\)"/\1/')
           if [ -z "$URL" ] || [ -z "$KEY" ]; then echo "Site not connected to a database yet"; exit 0; fi
-          curl -fsS -X POST "$URL/rest/v1/rpc/list_schools" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{}' > /dev/null
+          curl -fsS -X POST "$URL/rest/v1/rpc/list_schools" -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}' > /dev/null
           echo "Database called"

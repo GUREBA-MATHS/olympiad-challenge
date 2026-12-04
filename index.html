@@ -696,6 +696,12 @@ table.oc-t input[type=checkbox]{width:17px;height:17px}
 .oc-list .sub{margin-left:4px}
 #oc-ct h3,#oc-pg h3{margin-top:20px}
 .oc-kpi b small{font-size:1rem}
+
+/* ---- bar: a waiting access code or updated access shows on every page */
+#oc-bar.show{display:block}
+#oc-bar.code{background:#e6f6ee;border-bottom-color:#b7e2c8}
+#oc-bar.code b{color:#1d6b3c}
+#oc-bar .oc-code{font-size:1rem}
 </style>
 </head>
 <body>
@@ -2060,7 +2066,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     loading('Opening your account…');
     rpc('me').then(function (me) {
       if (!me) throw new Error('Your account profile was not found. Please contact the site owner.');
-      OC.user = me; applyUser(); Tracker.start(fresh);
+      OC.user = me; applyUser(); Tracker.start(fresh); Watch.start();
       if (me.access === 'blocked') return Screens.blocked();
       if (me.access === 'expired' && !me.open_assignments) return Screens.expired();
       return loadData().then(startApp);
@@ -2087,10 +2093,64 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     }
     var bar = $('#oc-bar');
     if (bar) {
-      bar.innerHTML = u.access === 'demo' ? '<div class="in"><b>Demo</b><span>' + plural(u.demo_count || 0, 'question') + ' from a few topics in every subject · ends ' + fmtDate(u.demo_until) + ' (' + plural(daysLeft(u.demo_until), 'day') + ' left)</span>' +
-        '<span>Your account number: <b>' + esc(u.ref) + '</b></span><a class="btn sm primary" href="#/account">Get full access</a></div>' : '';
+      var code = !isStaff() && (u.codes || [])[0];
+      bar.className = code ? 'show code' : OC.accessChanged && OC.started ? 'show code' : '';
+      if (code) {
+        bar.innerHTML = '<div class="in"><b>🎟 Your access code is ready</b><span class="oc-code">' + esc(code.code) + '</span><span>' + esc(subjNames(code.subjects)) + ' · ' + plural(code.days, 'day') + '</span>' +
+          '<button type="button" class="btn sm primary" data-bar-code="' + esc(code.code) + '">Activate now</button></div>';
+        var bb = $('[data-bar-code]', bar);
+        bb.onclick = function () {
+          busy(bb, true, 'Activating…');
+          rpc('redeem_code', { p_code: bb.dataset.barCode }).then(function (r) { toast('Full access: ' + subjNames(r.subjects) + ' until ' + fmtDate(r.until)); setTimeout(function () { location.reload(); }, 900); })
+            .catch(function (e) { busy(bb, false); toast(errText(e)); });
+        };
+      } else if (OC.accessChanged && OC.started) {
+        bar.innerHTML = '<div class="in"><b>✓ Your access has been updated</b><span>' + (u.full_subjects && u.full_subjects.length ? 'Full access: ' + esc(subjNames(u.full_subjects)) : '') + '</span><button type="button" class="btn sm primary" data-bar-reload>Open my questions</button></div>';
+        $('[data-bar-reload]', bar).onclick = function () { location.reload(); };
+      } else {
+        bar.innerHTML = u.access === 'demo' ? '<div class="in"><b>Demo</b><span>' + plural(u.demo_count || 0, 'question') + ' from a few topics in every subject · ends ' + fmtDate(u.demo_until) + ' (' + plural(daysLeft(u.demo_until), 'day') + ' left)</span>' +
+          '<span>Your account number: <b>' + esc(u.ref) + '</b></span><a class="btn sm primary" href="#/account">Get full access</a></div>' : '';
+      }
     }
   }
+
+  // the open page follows what the owner, the school or a teacher changes (new code, access, assignment), without reloading
+  var Watch = {
+    on: false, busy: false, last: 0,
+    start: function () {
+      if (this.on) return; this.on = true; var self = this;
+      setInterval(function () { if (document.visibilityState === 'visible') self.check(); }, 30000);
+      document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') self.check(); });
+      window.addEventListener('focus', function () { self.check(); });
+    },
+    check: function () {
+      var self = this;
+      if (!OC.user || this.busy || Date.now() - this.last < 10000) return;
+      this.busy = true; this.last = Date.now();
+      var before = OC.user;
+      rpc('me').then(function (me) {
+        if (!me) return;
+        var ids = (before.codes || []).map(function (c) { return c.id; });
+        var newCode = (me.codes || []).some(function (c) { return ids.indexOf(c.id) < 0; });
+        var changed = me.access !== before.access || (me.full_subjects || []).join() !== (before.full_subjects || []).join();
+        var newAsg = (me.open_assignments || 0) > (before.open_assignments || 0);
+        OC.user = me;
+        if (!OC.started) {   // demo-ended or blocked screen
+          if (changed && (me.access === 'full' || me.access === 'demo')) { location.reload(); return; }
+          if (newCode && me.access === 'expired') Screens.expired();
+          applyUser(); return;
+        }
+        if (changed) OC.accessChanged = true;
+        applyUser();
+        if (newCode) toast('🎟 You have a new access code');
+        else if (changed) toast('Your access has been updated');
+        else if (newAsg) toast('📝 New assignment from your teacher');
+        if (newAsg && app()) app().drawNav();
+        var typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+        if ((newCode || changed) && !typing && /^#\/(account|school)/.test(location.hash)) { var parts = location.hash.replace(/^#\/?/, '').split('/'); OC.views[parts[0]](parts.slice(1)); }
+      }).catch(function () { }).finally(function () { self.busy = false; });
+    }
+  };
 
   function logout() {
     Tracker.push('logout');
@@ -2350,7 +2410,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           h = '<label>' + (role === 'teacher' ? 'Subjects you teach' : 'Sections you want to join') + '</label>' + pickHTML({ noAll: true, list: ALL_SUBJ }) +
             '<div class="hint">' + (role === 'teacher' ? 'Your class reports and assignments use these subjects.' : 'Choose one or more. You can change this later in My account.') + '</div>' +
             (role === 'student' ? '<div class="two"><div><label for="rl">Level</label><select id="rl" name="level"><option>Junior</option><option>Senior</option></select></div><div><label for="rc">Class</label><input id="rc" name="class_name" placeholder="e.g. JSS2, SS1" maxlength="20"></div></div>' : '') +
-            '<label for="rsc">School (optional)</label><select id="rsc" name="school_id"><option value="">Independent / my school is not listed</option></select>';
+            '<label for="rsc">School (optional)</label><select id="rsc" name="school_id"><option value="">Independent / my school is not listed</option></select>' +
+            '<div class="hint">Schools appear here after the site owner approves them. If yours is missing, choose “Independent” now and add your school later in My account.</div>';
         }
         $('#oc-rfields').innerHTML = h;
         if (role !== 'school_admin') Gate.fillSchools($('#rsc'));

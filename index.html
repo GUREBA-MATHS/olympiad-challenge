@@ -704,6 +704,10 @@ table.oc-t input[type=checkbox]{width:17px;height:17px}
 #oc-bar.code{background:#e6f6ee;border-bottom-color:#b7e2c8}
 #oc-bar.code b{color:#1d6b3c}
 #oc-bar .oc-code{font-size:1rem}
+
+/* ---- recovery code */
+.oc-recbox{background:#fff;border:2px dashed var(--teal);border-radius:14px;padding:16px;margin:14px 0;text-align:center}
+.oc-code.big{font-size:1.5rem;letter-spacing:.06em;display:inline-block;margin-bottom:8px}
 </style>
 </head>
 <body>
@@ -2069,9 +2073,16 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     rpc('me').then(function (me) {
       if (!me) throw new Error('Your account profile was not found. Please contact the site owner.');
       OC.user = me; applyUser(); Tracker.start(fresh); Watch.start();
-      if (me.access === 'blocked') return Screens.blocked();
-      if (me.access === 'expired' && !me.open_assignments) return Screens.expired();
-      return loadData().then(startApp);
+      var go = function () {
+        if (me.access === 'blocked') return Screens.blocked();
+        if (me.access === 'expired' && !me.open_assignments) return Screens.expired();
+        return loadData().then(startApp);
+      };
+      if (OC.needRecovery && !me.has_recovery && me.access !== 'blocked') {
+        OC.needRecovery = false;
+        return rpc('make_recovery_code').then(function (code) { OC.user.has_recovery = true; Screens.recovery(code, go); });
+      }
+      return go();
     }).catch(function (e) {
       var m = errText(e);
       if (/JWT|token|session|auth/i.test(m)) { OC.sb.auth.signOut().finally(function () { Gate.show('login', 'Please sign in again.'); }); return; }
@@ -2103,7 +2114,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         var bb = $('[data-bar-code]', bar);
         bb.onclick = function () {
           busy(bb, true, 'Activating…');
-          rpc('redeem_code', { p_code: bb.dataset.barCode }).then(function (r) { toast('Full access: ' + subjNames(r.subjects) + ' until ' + fmtDate(r.until)); setTimeout(function () { location.reload(); }, 900); })
+          rpc('redeem_code', { p_code: bb.dataset.barCode }).then(function (r) { if (r && r.error) throw new Error(r.error); toast('Full access: ' + subjNames(r.subjects) + ' until ' + fmtDate(r.until)); setTimeout(function () { location.reload(); }, 900); })
             .catch(function (e) { busy(bb, false); toast(errText(e)); });
         };
       } else if (OC.accessChanged && OC.started) {
@@ -2375,7 +2386,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         '<label for="lu">Username</label><input id="lu" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>' +
         '<label for="lp">Password</label><input id="lp" name="password" type="password" autocomplete="current-password" required>' +
         '<button class="btn primary" type="submit">Sign in</button><div class="oc-err"></div>' +
-        '<p class="oc-small">Forgot your password? Ask your school admin or the site owner to reset it.</p></form>';
+        '<p class="oc-small"><a href="javascript:void 0" data-forgot>Forgot your password?</a></p></form>';
       var f = $('#oc-lf');
       f.onsubmit = function (e) {
         e.preventDefault(); var err = $('.oc-err', f), btn = $('button[type=submit]', f); err.style.display = 'none';
@@ -2388,7 +2399,53 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           start(true);
         });
       };
+      $('[data-forgot]', f).onclick = function () { Gate.forgot(f.username.value); };
       f.username.focus();
+    },
+    // no e-mail or SMS: the recovery code resets the password at once; without it, a request goes to the owner (and the school admin)
+    forgot: function (uname) {
+      $$('.oc-tabs button').forEach(function (b) { b.classList.remove('on'); });
+      var box = $('#oc-gf');
+      box.innerHTML = '<form class="oc-form" id="oc-fr" autocomplete="off"><h3>Reset with your recovery code</h3>' +
+        '<p class="oc-small">You received a recovery code (R-XXXX-XXXX-XXXX-XXXX) when you created your account, or made one in My account.</p>' +
+        '<label for="fu">Username</label><input id="fu" name="username" autocapitalize="none" spellcheck="false" required value="' + esc(uname || '') + '">' +
+        '<label for="fc">Recovery code</label><input id="fc" name="code" autocapitalize="characters" spellcheck="false" placeholder="R-XXXX-XXXX-XXXX-XXXX" required>' +
+        '<div class="two"><div><label for="fp">New password</label><input id="fp" name="p1" type="password" autocomplete="new-password" minlength="6" required></div>' +
+        '<div><label for="fp2">Repeat</label><input id="fp2" name="p2" type="password" autocomplete="new-password" required></div></div>' +
+        '<button class="btn primary" type="submit">Set my new password</button><div class="oc-err"></div></form>' +
+        '<form class="oc-form" id="oc-fq" autocomplete="off" style="margin-top:22px;border-top:1px solid var(--line);padding-top:16px"><h3>No recovery code?</h3>' +
+        '<p class="oc-small">Ask for a reset. The site owner (and your school admin, if you chose a school) will set a new password and tell you.</p>' +
+        '<label for="qu">Username</label><input id="qu" name="username" autocapitalize="none" spellcheck="false" required value="' + esc(uname || '') + '">' +
+        '<label for="qc">Phone or e-mail to reach you (or your parent / teacher)</label><input id="qc" name="contact" maxlength="80" required>' +
+        '<label for="qn">Note (optional)</label><input id="qn" name="note" maxlength="200" placeholder="e.g. your name and class">' +
+        '<button class="btn" type="submit">Ask for a password reset</button><div class="oc-err"></div></form>' +
+        '<p class="oc-small"><a href="javascript:void 0" data-back>← Back to sign in</a></p>';
+      $('[data-back]', box).onclick = function () { Gate.tab('login'); };
+      var fr = $('#oc-fr');
+      fr.onsubmit = function (e) {
+        e.preventDefault(); var err = $('.oc-err', fr), btn = $('button', fr); err.style.display = 'none';
+        var u = fr.username.value.trim().toLowerCase();
+        if (fr.p1.value.length < 6) return showErr(err, 'The password needs at least 6 characters.');
+        if (fr.p1.value !== fr.p2.value) return showErr(err, 'The two passwords are not the same.');
+        busy(btn, true);
+        rpc('reset_password_with_code', { p_username: u, p_code: fr.code.value, p_password: fr.p1.value }).then(function (r) {
+          if (r !== 'ok') { busy(btn, false); return showErr(err, { wrong: 'The username or the recovery code is not right.', wait: 'Too many tries. Please wait an hour and try again.', short: 'The password needs at least 6 characters.' }[r] || 'Something went wrong.'); }
+          return OC.sb.auth.signInWithPassword({ email: emailOf(u), password: fr.p1.value }).then(function (x) {
+            busy(btn, false);
+            if (x.error) return Gate.show('login', 'Your password was changed. Please sign in.');
+            OC.needRecovery = true; toast('Password changed'); start(true);   // the used code is gone: a new one is made and shown
+          });
+        }).catch(function (e2) { busy(btn, false); showErr(err, e2); });
+      };
+      var fq = $('#oc-fq');
+      fq.onsubmit = function (e) {
+        e.preventDefault(); var btn = $('button', fq);
+        busy(btn, true);
+        rpc('request_password_reset', { p_username: fq.username.value.trim().toLowerCase(), p_contact: fq.contact.value.trim(), p_note: fq.note.value.trim() })
+          .then(function () { busy(btn, false); fq.innerHTML = '<div class="oc-ok">Your request was sent. When your new password is set, you will be told on the contact you gave.</div>'; })
+          .catch(function (e2) { busy(btn, false); showErr($('.oc-err', fq), e2); });
+      };
+      (uname ? fr.code : fr.username).focus();
     },
     register: function () {
       var box = $('#oc-gf'), role = 'student';
@@ -2440,7 +2497,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           busy(btn, false);
           if (r.error) throw r.error;
           if (!r.data.session) { showErr(err, 'Your account was created, but sign-in is waiting for an e-mail check. The site owner must switch off “Confirm email” in Supabase.'); return; }
-          start(true);
+          OC.needRecovery = true; start(true);
         }).catch(function (e2) { busy(btn, false); showErr(err, /already registered/i.test(errText(e2)) ? 'This username is taken. Please choose another one.' : e2); });
       };
     },
@@ -2463,6 +2520,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     var go = function (code, btn) {
       var err = $('.oc-err', node); err.style.display = 'none'; busy(btn, true, 'Activating…');
       rpc('redeem_code', { p_code: code }).then(function (r) {
+        if (r && r.error) throw new Error(r.error);
         toast('Full access: ' + subjNames(r.subjects) + ' until ' + fmtDate(r.until));
         return refreshMe().then(function (changed) { if (changed || !OC.started) location.reload(); else after && after(); });
       }).catch(function (e) { busy(btn, false); showErr(err, e); });
@@ -2510,7 +2568,25 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
   }
 
   /* ------------------------------------------------------------------ screens shown instead of the question bank */
+  function recoveryBox(code) {
+    var u = OC.user || {}, txt = 'Olympiad Challenge — password recovery\nSite: ' + location.origin + location.pathname + '\nUsername: ' + (u.username || '') + '\nRecovery code: ' + code + '\n\nKeep this safe. With it you can set a new password yourself (Sign in → Forgot your password?). It works once; then you get a new one.\n';
+    var n = el('<div class="oc-recbox"><div class="oc-code big">' + esc(code) + '</div><div class="oc-tools" style="justify-content:center"><button type="button" class="btn sm" data-cp>Copy</button><button type="button" class="btn sm" data-dl>⬇ Save as a file</button><button type="button" class="btn sm" data-pr>🖨 Print</button></div></div>');
+    $('[data-cp]', n).onclick = function () { navigator.clipboard && navigator.clipboard.writeText(code).then(function () { toast('Copied'); }); };
+    $('[data-dl]', n).onclick = function () { download('olympiad-challenge-recovery-' + (u.username || 'code') + '.txt', txt, 'text/plain'); };
+    $('[data-pr]', n).onclick = function () { var w = window.open('', '_blank'); if (!w) return; w.document.write('<pre style="font:16px/1.6 monospace;padding:30px">' + esc(txt) + '</pre>'); w.document.close(); w.print(); };
+    return n;
+  }
   var Screens = {
+    recovery: function (code, next) {
+      page('<div class="oc-page"><div class="oc-lock" style="max-width:620px"><div class="big">🔑</div><h1>Your recovery code</h1>' +
+        '<p>This site does not use e-mail or SMS. If you forget your password, this code lets you set a new one yourself: <b>Sign in → Forgot your password?</b></p>' +
+        '<div id="oc-rb"></div><p class="oc-small">Write it down, save the file or print it, and keep it safe. You will not see this code again. It works once; after using it you get a new one. You can also make a new code in My account.</p>' +
+        '<label class="oc-check" style="justify-content:center"><input type="checkbox" data-ok> <span>I have saved my recovery code</span></label>' +
+        '<p><button type="button" class="btn primary" data-go disabled>Continue</button></p></div></div>');
+      $('#oc-rb').appendChild(recoveryBox(code));
+      $('[data-ok]').onchange = function (e) { $('[data-go]').disabled = !e.target.checked; };
+      $('[data-go]').onclick = function () { loading('Opening your account…'); Promise.resolve(next()).catch(function (e) { page(errBox(e)); }); };
+    },
     expired: function () {
       var u = OC.user;
       page('<div class="oc-page"><div class="oc-lock" style="max-width:680px"><div class="big">⏳</div><h1>Your ' + (OC.settings && OC.settings.demo_days || CFG.demoDays || 3) + '-day demo has ended</h1>' +
@@ -2546,6 +2622,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         (u.school ? esc(u.school.name) + ': ' + (u.school_status === 'approved' ? 'approved' + (u.seat ? ' · school seat ✓' : ' · no seat yet') : u.school_status === 'pending' ? 'waiting for the school admin' : 'not approved') : '') + '</div>' : '') +
       '<button class="btn" type="submit">Save profile</button><div class="oc-err"></div></form></div>' +
       (u.role === 'student' ? '<div class="oc-card"><h3>My classes</h3><div id="oc-mycl" class="oc-small">Loading…</div><form class="oc-form" id="oc-jc"><label>Join a class with the code from your teacher</label><div class="oc-tools" style="margin:0"><input name="code" placeholder="ABC123" maxlength="6" style="flex:1"><button class="btn" type="submit">Join</button></div><div class="oc-err"></div></form></div>' : '') +
+      '<div class="oc-card" id="recovery"><h3>Recovery code</h3>' + (u.has_recovery
+        ? '<p class="oc-small">✓ You have a recovery code (made ' + fmtDate(u.recovery_at) + '). With it you can reset your password yourself. Lost it? Make a new one: the old code stops working.</p><button type="button" class="btn sm" data-rec>Make a new recovery code</button>'
+        : '<p class="oc-small" style="color:var(--bad)">⚠ You have no recovery code yet. Without it, only the site owner' + (u.school ? ' or your school' : '') + ' can reset your password.</p><button type="button" class="btn sm primary" data-rec>Make my recovery code</button>') +
+      '<div data-recout></div></div>' +
       '<div class="oc-card"><h3>Password</h3><form class="oc-form" id="oc-pw"><label>New password</label><input name="p1" type="password" minlength="6" autocomplete="new-password"><label>Repeat</label><input name="p2" type="password" autocomplete="new-password"><button class="btn" type="submit">Change password</button><div class="oc-err"></div></form>' +
       (u.role === 'owner' ? '' : '<h3 style="margin-top:22px">Delete my account</h3><p class="oc-small">This removes your account, progress and codes for good.</p><button type="button" class="btn ghost" id="oc-del" style="color:var(--bad)">Delete my account</button>') + '</div>' +
       '</div>' + (CFG.classicUrl ? '<p class="oc-small">Classic free archive: <a href="' + esc(CFG.classicUrl) + '" target="_blank" rel="noopener">Classic archive (v1)</a></p>' : '') + '</div>');
@@ -2572,6 +2652,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       if (pw.p1.value !== pw.p2.value) return showErr(err, 'The two passwords are not the same.');
       OC.sb.auth.updateUser({ password: pw.p1.value }).then(function (r) { if (r.error) return showErr(err, r.error); pw.reset(); toast('Password changed'); });
     };
+    var rec = $('[data-rec]');
+    var makeRec = function () { busy(rec, true); rpc('make_recovery_code').then(function (code) { busy(rec, false); rec.remove(); var o = $('[data-recout]'); o.appendChild(recoveryBox(code)); o.insertAdjacentHTML('beforeend', '<p class="oc-small"><b>Save it now:</b> you will not see this code again.</p>'); OC.user.has_recovery = true; }).catch(function (e) { busy(rec, false); toast(errText(e)); }); };
+    if (u.has_recovery) confirmBtn(rec, 'Click again: the old code stops working', makeRec); else rec.onclick = makeRec;
     var del = $('#oc-del');
     if (del) confirmBtn(del, 'Click again to delete for good', function () { rpc('delete_my_account').then(function () { OC.sb.auth.signOut().finally(function () { location.hash = '#/'; location.reload(); }); }).catch(function (e) { toast(errText(e)); }); });
   };
@@ -2692,7 +2775,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     var sel = new Set(), q = '';
     var cols = [
       ['', function (r) { return '<input type="checkbox" data-id="' + r.id + '"' + (sel.has(r.id) ? ' checked' : '') + '>'; }],
-      ['Person', function (r) { return '<b>' + esc(r.display_name) + '</b><div class="sub">@' + esc(r.username) + ' · ' + esc(r.ref) + '</div>'; }],
+      ['Person', function (r) { return '<b>' + esc(r.display_name) + '</b>' + (r.pw_request ? ' <span class="oc-pill r" title="' + esc((r.pw_request.contact || '') + (r.pw_request.note ? ' · ' + r.pw_request.note : '')) + '">🔑 password reset asked</span>' : '') + '<div class="sub">@' + esc(r.username) + ' · ' + esc(r.ref) + (r.pw_request ? ' · ' + esc(r.pw_request.contact || '') : '') + '</div>'; }],
       ['Role', function (r) { return ROLE_NAME[r.role] + (r.status === 'blocked' ? ' <span class="oc-pill r">blocked</span>' : '') + (r.level || r.class_name ? '<div class="sub">' + esc([r.level, r.class_name].filter(Boolean).join(' · ')) + '</div>' : '') + (r.subjects && r.subjects.length ? '<div class="sub">' + (r.role === 'teacher' ? 'teaches ' : 'sections: ') + esc(r.subjects.map(short).join(', ')) + '</div>' : ''); }],
       ['School', function (r) { return r.school ? esc(r.school) + '<div class="sub">' + (r.school_status === 'approved' ? '<span class="oc-pill g">member</span>' : r.school_status === 'pending' ? '<span class="oc-pill p">pending</span>' : '<span class="oc-pill r">' + esc(r.school_status) + '</span>') + (r.seat ? ' <span class="oc-pill g">seat</span>' : '') + '</div>' : '<span class="sub">—</span>'; }],
       ['Access', function (r) { return accessBadge(r) + (r.access === 'demo' ? '<div class="sub">demo ends ' + fmtDate(r.demo_until) + '</div>' : '') + (r.role === 'owner' || r.role === 'admin' ? '' : subsLines(r.subs)) + (r.pending_code ? '<div class="sub">🎟 code waiting on screen</div>' : ''); }],
@@ -2760,7 +2843,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         kpi(o.users, 'accounts') + kpi(o.new_7d, 'new in 7 days') + kpi(o.active_today, 'active today') + kpi(o.active_7d, 'active in 7 days') +
         kpi(o.minutes_7d, 'active minutes, 7 days') + kpi(o.answers_7d, 'answers, 7 days') +
         kpi(a.full || 0, 'with full access') + kpi(a.demo || 0, 'in demo') + kpi(a.expired || 0, 'demo ended') +
-        kpi(o.expiring_7d, 'access ends within 7 days', o.expiring_7d > 0) + kpi(o.open_requests, 'open requests', o.open_requests > 0) + kpi(o.pending_schools, 'schools waiting', o.pending_schools > 0) +
+        kpi(o.expiring_7d, 'access ends within 7 days', o.expiring_7d > 0) + kpi(o.open_requests, 'open requests', o.open_requests > 0) + (o.password_requests ? kpi(o.password_requests, 'password resets asked', true) : '') + kpi(o.pending_schools, 'schools waiting', o.pending_schools > 0) +
         kpi((o.codes || {}).used + ' / ' + (o.codes || {}).made, 'codes used / made') +
         '</div><div class="oc-card section"><h3>Sections</h3><div class="oc-tablewrap"><table class="oc-t"><thead><tr><th>Subject</th><th>Questions</th><th>Members (section)</th><th>Paid now</th><th>School licences</th><th>Answers, 7 days</th></tr></thead><tbody>' +
         (o.by_subject || []).map(function (s) { return '<tr><td>' + subjTag(s.subject) + '</td><td>' + s.questions + '</td><td>' + s.members + '</td><td><b>' + s.paid + '</b></td><td>' + s.school_paid + '</td><td>' + s.answers_7d + '</td></tr>'; }).join('') +
@@ -2776,7 +2859,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     users: function (box) { Admin.people(box, 'all', false); },
     people: function (box, filter, apps) {
       var FILTERS = [['all', 'Everyone'], ['requests', 'Open requests'], ['new', 'New (7 days)'], ['demo', 'In demo'], ['expired', 'Demo ended'], ['full', 'Full access'], ['expiring', 'Ends within 7 days'], ['blocked', 'Blocked']];
-      box.innerHTML = (apps ? '<p class="muted">Requests for full access and new sign-ups. Select people, choose the subjects (or “As requested”) and give each of them a personal code: it appears on their own screen, and only their account can use it. New schools are under <a href="#/admin/schools">Schools</a>.</p>' : '') +
+      box.innerHTML = (apps ? '<p class="muted">Requests for full access and new sign-ups. Select people, choose the subjects (or “As requested”) and give each of them a personal code: it appears on their own screen, and only their account can use it. New schools are under <a href="#/admin/schools">Schools</a>. <b>🔑 Password reset asked:</b> select the person, type a new password, press <b>Reset password</b> and tell them on the contact shown.</p>' : '') +
         '<div class="oc-tools"><label class="muted small">Show</label><select data-f>' + FILTERS.map(function (f) { return '<option value="' + f[0] + '"' + (f[0] === filter ? ' selected' : '') + '>' + f[1] + '</option>'; }).join('') + '</select></div><div data-t>' + spin() + '</div>';
       $('[data-f]', box).onchange = function (e) { Admin.people(box, e.target.value, apps); };
       var owner = OC.user.role === 'owner';
@@ -2812,7 +2895,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           else if (a === 'set') { var d = $('[data-until]', T.bar).value; if (!d) { toast('Choose an end date first'); return; } runBulk(bySubj('set', { p_until: d + 'T23:59:00' }, 'manual'), again, 'End date set'); }
           else if (a === 'end') runBulk(bySubj('end', {}, 'ended'), again, 'Access ended');
           else if (a === 'demo') runBulk(rpc('admin_set_subscription', { p_users: ids, p_mode: 'demo', p_days: 3, p_until: null, p_note: 'demo extended' }), again, 'Demo extended');
-          else if (a === 'done') { var rq = T.rows().filter(function (r) { return r.request; }).map(function (r) { return r.request.id; }); runBulk(rpc('admin_requests_done', { p_ids: rq, p_status: 'done' }), again, 'Requests closed'); }
+          else if (a === 'done') {
+            var rq = T.rows().filter(function (r) { return r.request; }).map(function (r) { return r.request.id; }), pw = T.rows().filter(function (r) { return r.pw_request; }).map(function (r) { return r.id; });
+            runBulk(Promise.all([rq.length ? rpc('admin_requests_done', { p_ids: rq, p_status: 'done' }) : 0, pw.length ? rpc('admin_pw_requests_done', { p_users: pw }) : 0]), again, 'Requests closed');
+          }
           else if (a === 'block' || a === 'unblock') runBulk(rpc('admin_set_status', { p_users: ids, p_status: a === 'block' ? 'blocked' : 'active' }), again, a === 'block' ? 'Blocked' : 'Unblocked');
           else if (a === 'pw') { var pw = $('[data-pw]', T.bar).value; if (ids.length !== 1) { toast('Select exactly one person to reset a password'); return; } runBulk(rpc('reset_password', { p_user: ids[0], p_password: pw }), function () { $('[data-pw]', T.bar).value = ''; }, 'Password changed — tell the person their new password'); }
           else if (a === 'del') {

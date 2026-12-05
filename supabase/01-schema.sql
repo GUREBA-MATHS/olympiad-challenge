@@ -26,7 +26,7 @@ do $$ declare r record; begin
              'admin_make_codes','admin_codes','admin_revoke_codes','admin_requests_done','admin_schools','admin_school_set',
              'admin_settings_set','admin_rebuild_demo','reset_password','admin_delete_users','school_people','school_set_members',
              'teacher_classes','class_people','qstate','progress_json','my_progress','student_progress','my_answer_state',
-             'record_answers','submit_exam','class_report','class_questions','class_assignments_json','create_assignment',
+             'record_answers','submit_exam','make_recovery_code','reset_password_with_code','request_password_reset','admin_pw_requests_done','class_report','class_questions','class_assignments_json','create_assignment',
              'delete_assignment','assignment_report','my_assignments','school_report'])
   loop execute 'drop function if exists ' || r.sig || ' cascade'; end loop;
 end $$;
@@ -188,6 +188,31 @@ create table if not exists public.code_attempts (
   user_id uuid not null,
   at      timestamptz not null default now(),
   ok      boolean not null
+);
+
+-- password recovery: one code per person (only its hash is kept), requests to the owner or school, and tries
+create table if not exists public.recovery_codes (
+  user_id    uuid primary key references public.profiles (id) on delete cascade,
+  code_hash  text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.password_requests (
+  id         bigserial primary key,
+  user_id    uuid not null references public.profiles (id) on delete cascade,
+  contact    text,
+  note       text,
+  status     text not null default 'open' check (status in ('open', 'done', 'rejected')),
+  created_at timestamptz not null default now(),
+  handled_by uuid,
+  handled_at timestamptz
+);
+
+create table if not exists public.recovery_attempts (
+  id       bigserial primary key,
+  username text not null,
+  at       timestamptz not null default now(),
+  ok       boolean not null
 );
 
 create table if not exists public.events (
@@ -403,10 +428,11 @@ language sql immutable as $$
     then upper(coalesce(choice, '')) = upper(q.body ->> 'a') else coalesce(claimed, false) end
 $$;
 
+-- random letters and digits from a secure random source (no 0/O, 1/I/L)
 create or replace function public.random_token(n int) returns text
-language sql volatile as $$
-  select string_agg(substr('ABCDEFGHJKMNPQRSTUVWXYZ23456789', 1 + floor(random() * 31)::int, 1), '')
-  from generate_series(1, n)
+language sql volatile set search_path = public as $$
+  select string_agg(substr('ABCDEFGHJKMNPQRSTUVWXYZ23456789', 1 + (get_byte(x.b, i) % 31), 1), '' order by i)
+  from (select extensions.gen_random_bytes(n) b) x, generate_series(0, n - 1) i
 $$;
 
 create or replace function public.code_hash(c text) returns text
@@ -485,6 +511,9 @@ alter table public.redemptions      enable row level security;
 alter table public.subscription_log enable row level security;
 alter table public.access_requests  enable row level security;
 alter table public.code_attempts    enable row level security;
+alter table public.recovery_codes   enable row level security;
+alter table public.password_requests enable row level security;
+alter table public.recovery_attempts enable row level security;
 alter table public.events           enable row level security;
 alter table public.assignments      enable row level security;
 alter table public.submissions      enable row level security;
@@ -533,6 +562,7 @@ create policy log_staff   on public.subscription_log for select to authenticated
 
 create policy req_own   on public.access_requests for select to authenticated using (user_id = auth.uid() or public.is_staff());
 create policy req_staff on public.access_requests for update to authenticated using (public.is_staff()) with check (public.is_staff());
+create policy pwreq_staff on public.password_requests for select to authenticated using (public.is_staff() or user_id = auth.uid());
 
 create policy events_insert on public.events for insert to authenticated
   with check (user_id = auth.uid() and type in ('login', 'logout', 'heartbeat', 'view_question', 'start_exam', 'finish_exam', 'page'));
@@ -598,6 +628,8 @@ begin
                        and (c.expires_at is null or c.expires_at > now())), '[]'::jsonb),
     'open_request', (select jsonb_build_object('subjects', to_jsonb(r.subjects), 'contact', r.contact, 'note', r.note, 'at', r.created_at)
                      from public.access_requests r where r.user_id = p.id and r.status = 'open' order by r.created_at desc limit 1),
+    'has_recovery', exists (select 1 from public.recovery_codes r where r.user_id = p.id),
+    'recovery_at', (select r.created_at from public.recovery_codes r where r.user_id = p.id),
     'open_assignments', (select count(*) from public.assignments a join public.class_members m on m.class_id = a.class_id and m.student_id = p.id
                          where not exists (select 1 from public.submissions x where x.assignment_id = a.id and x.student_id = p.id)),
     'demo_count', (select count(*) from public.questions where is_demo),
@@ -662,7 +694,7 @@ begin
   if c.id is null or c.revoked or c.uses >= c.max_uses or (c.expires_at is not null and c.expires_at < now())
      or (c.for_user is not null and c.for_user <> p.id) then
     insert into public.code_attempts (user_id, ok) values (p.id, false);
-    raise exception 'This code is not valid or has already been used.';
+    return jsonb_build_object('error', 'This code is not valid or has already been used.');
   end if;
   subj := coalesce(nullif(public.clean_subjects(c.subjects), '{}'), public.subject_list());
   if c.plan = 'school' then
@@ -1066,6 +1098,9 @@ language sql stable security definer set search_path = public as $$
     'minutes_7d', st.minutes_7d, 'minutes_total', st.minutes_total, 'answers', st.answers, 'correct', st.correct,
     'views', st.views, 'logins', st.logins, 'exams', st.exams, 'last_active', st.last_active,
     'pending_code', exists (select 1 from public.access_codes c where c.for_user = p.id and not c.revoked and c.uses < c.max_uses),
+    'pw_request', (select jsonb_build_object('id', w.id, 'contact', w.contact, 'note', w.note, 'at', w.created_at)
+                   from public.password_requests w where w.user_id = p.id and w.status = 'open' order by w.created_at desc limit 1),
+    'has_recovery', exists (select 1 from public.recovery_codes rc where rc.user_id = p.id),
     'request', (select jsonb_build_object('id', r.id, 'contact', r.contact, 'note', r.note, 'subjects', to_jsonb(r.subjects), 'at', r.created_at)
                 from public.access_requests r where r.user_id = p.id and r.status = 'open' order by r.created_at desc limit 1)
   ) order by p.created_at desc), '[]'::jsonb)
@@ -1090,7 +1125,8 @@ begin
     'active_7d', (select count(distinct user_id) from public.events where at > now() - interval '7 days'),
     'minutes_7d', (select count(*) from public.events where type = 'heartbeat' and at > now() - interval '7 days'),
     'answers_7d', (select count(*) from public.attempts where at > now() - interval '7 days'),
-    'open_requests', (select count(*) from public.access_requests where status = 'open'),
+    'open_requests', (select count(*) from public.access_requests where status = 'open') + (select count(*) from public.password_requests where status = 'open'),
+    'password_requests', (select count(*) from public.password_requests where status = 'open'),
     'pending_schools', (select count(*) from public.schools where status = 'pending'),
     'expiring_7d', (select count(distinct user_id) from public.subscriptions where until between now() and now() + interval '7 days'),
     'codes', (select jsonb_build_object('made', count(*), 'used', coalesce(sum(uses), 0)) from public.access_codes),
@@ -1117,6 +1153,7 @@ begin
   if not public.is_staff() then raise exception 'Not allowed'; end if;
   select array_agg(id) into ids from public.profiles p where case p_filter
     when 'requests' then exists (select 1 from public.access_requests r where r.user_id = p.id and r.status = 'open')
+                      or exists (select 1 from public.password_requests w where w.user_id = p.id and w.status = 'open')
     when 'demo' then public.access_of(p.id) = 'demo'
     when 'expired' then public.access_of(p.id) = 'expired'
     when 'full' then public.access_of(p.id) = 'full' and p.role not in ('owner', 'admin')
@@ -1326,6 +1363,75 @@ begin
   if not public.can_manage(p_user) then raise exception 'Not allowed'; end if;
   if length(coalesce(p_password, '')) < 6 then raise exception 'The password needs at least 6 characters.'; end if;
   update auth.users set encrypted_password = extensions.crypt(p_password, extensions.gen_salt('bf')), updated_at = now() where id = p_user;
+  update public.password_requests set status = 'done', handled_by = auth.uid(), handled_at = now() where user_id = p_user and status = 'open';
+  if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id = $1' using p_user; end if;
+end $$;
+
+-- close password requests without a reset (e.g. a request nobody recognises)
+create or replace function public.admin_pw_requests_done(p_users uuid[]) returns int
+language plpgsql security definer set search_path = public as $$
+declare n int := 0; u uuid;
+begin
+  foreach u in array coalesce(p_users, '{}') loop
+    if public.can_manage(u) then
+      update public.password_requests set status = 'rejected', handled_by = auth.uid(), handled_at = now() where user_id = u and status = 'open';
+      n := n + 1;
+    end if;
+  end loop;
+  return n;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- Password recovery without e-mail: a recovery code, or a request to the owner / school
+-- ---------------------------------------------------------------------
+-- a new recovery code for the caller (the old one stops working); shown once, only its hash is kept
+create or replace function public.make_recovery_code() returns text
+language plpgsql security definer set search_path = public as $$
+declare c text;
+begin
+  if public.my_role() is null then raise exception 'Not signed in'; end if;
+  c := 'R-' || public.random_token(4) || '-' || public.random_token(4) || '-' || public.random_token(4) || '-' || public.random_token(4);
+  insert into public.recovery_codes (user_id, code_hash) values (auth.uid(), public.code_hash(c))
+    on conflict (user_id) do update set code_hash = excluded.code_hash, created_at = now();
+  return c;
+end $$;
+
+-- forgotten password: username + recovery code + new password. Answers 'ok', 'wrong', 'wait' or 'short' (no error, so that failed tries are kept)
+create or replace function public.reset_password_with_code(p_username text, p_code text, p_password text) returns text
+language plpgsql security definer set search_path = public, auth as $$
+declare un text := lower(trim(coalesce(p_username, ''))); u public.profiles; h text; fails int;
+begin
+  if length(coalesce(p_password, '')) < 6 then return 'short'; end if;
+  select count(*) into fails from public.recovery_attempts where username = un and not ok and at > now() - interval '1 hour';
+  if fails >= 5 then return 'wait'; end if;
+  select * into u from public.profiles where username = un;
+  if u.id is not null then select code_hash into h from public.recovery_codes where user_id = u.id; end if;
+  if u.id is null or h is null or h <> public.code_hash(p_code) then
+    insert into public.recovery_attempts (username, ok) values (un, false);
+    return 'wrong';
+  end if;
+  update auth.users set encrypted_password = extensions.crypt(p_password, extensions.gen_salt('bf')), updated_at = now() where id = u.id;
+  delete from public.recovery_codes where user_id = u.id;   -- a code works once
+  insert into public.recovery_attempts (username, ok) values (un, true);
+  update public.password_requests set status = 'done', handled_at = now() where user_id = u.id and status = 'open';
+  if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id = $1' using u.id; end if;
+  return 'ok';
+end $$;
+
+-- forgotten password without a code: a request to the owner (and the school admin). Never says whether the username exists.
+create or replace function public.request_password_reset(p_username text, p_contact text, p_note text) returns void
+language plpgsql security definer set search_path = public as $$
+declare u public.profiles; n int;
+begin
+  select * into u from public.profiles where username = lower(trim(coalesce(p_username, '')));
+  if u.id is null then return; end if;
+  select count(*) into n from public.password_requests where user_id = u.id and created_at > now() - interval '1 day';
+  if n >= 3 then return; end if;
+  if exists (select 1 from public.password_requests where user_id = u.id and status = 'open') then
+    update public.password_requests set contact = left(p_contact, 80), note = left(p_note, 200), created_at = now() where user_id = u.id and status = 'open';
+  else
+    insert into public.password_requests (user_id, contact, note) values (u.id, left(p_contact, 80), left(p_note, 200));
+  end if;
 end $$;
 
 create or replace function public.admin_delete_users(p_users uuid[]) returns int
@@ -1420,3 +1526,5 @@ revoke execute on function public.class_assignments_json(uuid) from authenticate
 revoke execute on function public.answer_ok(public.questions, text, boolean) from authenticated;
 grant execute on function public.list_schools() to anon, authenticated;
 grant execute on function public.username_available(text) to anon, authenticated;
+grant execute on function public.reset_password_with_code(text, text, text) to anon, authenticated;
+grant execute on function public.request_password_reset(text, text, text) to anon, authenticated;

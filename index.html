@@ -725,6 +725,14 @@ a.oc-pill{text-decoration:none}
 .oc-rev article.q{margin-top:0;border-top-left-radius:0;border-top-right-radius:0}
 .qsubj{margin:12px 0 4px}
 .qsubj .seg{flex-wrap:wrap}
+/* finish-exam confirmation */
+.finq{position:fixed;inset:0;z-index:90;background:rgba(20,30,40,.45);display:flex;align-items:center;justify-content:center;padding:18px}
+.finq-box{background:#fff;border-radius:16px;max-width:420px;width:100%;padding:22px 22px 18px;box-shadow:0 18px 50px rgba(0,0,0,.25);border-top:5px solid var(--teal,#1b7f86)}
+.finq-box.warn{border-top-color:#d97706}
+.finq-box h3{margin:0 0 8px;color:var(--head,#7a1f3d);font-size:1.2rem}
+.finq-box p{margin:0 0 10px;line-height:1.45}
+.finq-act{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.finq-act .btn{flex:1 1 140px;justify-content:center}
 </style>
 </head>
 <body>
@@ -1586,10 +1594,22 @@ window.__startQB = function () {
       $('#prev').onclick = function () { s.i--; self.player(); };
       $('#next').onclick = function () { s.i++; self.player(); };
       var fin = $('#fin');
-      fin.onclick = function () {
-        var left = s.ids.filter(function (id) { return !s.ans[id]; }).length;
-        if (!left || fin.dataset.armed) return self.finish();
-        fin.dataset.armed = '1'; fin.textContent = 'Submit with ' + left + ' unanswered?';
+      fin.onclick = function () {   // always ask first: answered or not, the exam can be finished
+        var n = s.ids.length, left = s.ids.filter(function (id) { return !s.ans[id]; }).length;
+        var old = $('#finq'); if (old) old.remove();
+        var box = document.createElement('div'); box.id = 'finq'; box.className = 'finq';
+        box.innerHTML = '<div class="finq-box' + (left ? ' warn' : '') + '" role="alertdialog" aria-modal="true" aria-labelledby="finq-h"><h3 id="finq-h">Finish the ' + (s.asg ? 'assignment' : 'exam') + '?</h3>' +
+          '<p>' + (left ? 'You answered <b>' + (n - left) + ' of ' + n + '</b>. ' + left + (left === 1 ? ' question is' : ' questions are') + ' unanswered and get no marks.' : 'You answered all <b>' + n + '</b> questions.') + '</p>' +
+          (s.asg ? '<p class="small">An assignment is handed in once: you cannot change your answers after this.</p>' : '') +
+          '<div class="finq-act"><button type="button" class="btn warm" data-yes>Yes, finish</button><button type="button" class="btn" data-no>' + (left ? 'No, keep answering' : 'No, go back') + '</button></div></div>';
+        $('.player').appendChild(box);
+        var close = function () { box.remove(); document.removeEventListener('keydown', esc1, true); };
+        var esc1 = function (e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } else e.stopPropagation(); };   // exam keys (A-E, arrows) wait while this is open
+        document.addEventListener('keydown', esc1, true); onLeave(function () { document.removeEventListener('keydown', esc1, true); });
+        box.querySelector('[data-yes]').onclick = function () { close(); self.finish(); };
+        box.querySelector('[data-no]').onclick = close;
+        box.onclick = function (e) { if (e.target === box) close(); };
+        box.querySelector('[data-yes]').focus();
       };
       var tm = $('#tm');
       function tick() {

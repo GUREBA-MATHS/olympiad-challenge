@@ -26,7 +26,7 @@ do $$ declare r record; begin
              'admin_make_codes','admin_codes','admin_revoke_codes','admin_requests_done','admin_schools','admin_school_set',
              'admin_settings_set','admin_rebuild_demo','reset_password','admin_delete_users','school_people','school_set_members',
              'teacher_classes','class_people','qstate','progress_json','my_progress','student_progress','my_answer_state',
-             'record_answers','submit_exam','make_recovery_code','reset_password_with_code','request_password_reset','admin_pw_requests_done','class_report','class_questions','class_assignments_json','create_assignment',
+             'record_answers','submit_exam','make_recovery_code','reset_password_with_code','request_password_reset','admin_pw_requests_done','can_reset','pw_requests_for_me','pw_requests_log','give_temp_password','set_my_password','password_guess','record_password_change','class_report','class_questions','class_assignments_json','create_assignment',
              'delete_assignment','assignment_report','my_assignments','school_report'])
   loop execute 'drop function if exists ' || r.sig || ' cascade'; end loop;
 end $$;
@@ -69,8 +69,12 @@ create table if not exists public.profiles (
   seat          boolean not null default false,
   demo_until    timestamptz not null default (now() + interval '3 days'),
   created_at    timestamptz not null default now(),
-  last_seen     timestamptz
+  last_seen     timestamptz,
+  must_change_pw boolean not null default false,          -- signed in with a temporary password: must choose a new one
+  temp_pw_until  timestamptz                               -- the temporary password works until then
 );
+alter table public.profiles add column if not exists must_change_pw boolean not null default false;
+alter table public.profiles add column if not exists temp_pw_until timestamptz;
 create index if not exists profiles_school on public.profiles (school_id);
 
 -- paid access, one row per person and subject (stacks: a new code adds days on top of the time left)
@@ -208,6 +212,17 @@ create table if not exists public.password_requests (
   handled_at timestamptz
 );
 
+alter table public.password_requests add column if not exists guess_match text;   -- current / earlier / none / empty: the remembered password itself is never kept
+
+-- earlier passwords (hashes only), to check a "password I remember" without showing it to anyone
+create table if not exists public.password_history (
+  id      bigserial primary key,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  hash    text not null,
+  at      timestamptz not null default now()
+);
+create index if not exists password_history_user on public.password_history (user_id, at);
+
 create table if not exists public.recovery_attempts (
   id       bigserial primary key,
   username text not null,
@@ -293,7 +308,8 @@ insert into public.settings (key, value) values
   ('demo_days', '3'),
   ('demo_topics_per_subject', '3'),
   ('demo_questions_per_subject', '15'),
-  ('assignment_open_access', 'true')
+  ('assignment_open_access', 'true'),
+  ('temp_password_minutes', '10')
 on conflict (key) do nothing;
 
 -- ---------------------------------------------------------------------
@@ -489,6 +505,21 @@ begin
   return new;
 end $$;
 
+create or replace function public.record_password_change() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if old.encrypted_password is not null and new.encrypted_password is distinct from old.encrypted_password
+     and exists (select 1 from public.profiles where id = new.id) then
+    insert into public.password_history (user_id, hash) values (new.id, old.encrypted_password);
+    delete from public.password_history where user_id = new.id and id not in (select id from public.password_history where user_id = new.id order by at desc, id desc limit 5);
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_password on auth.users;
+create trigger on_auth_user_password after update of encrypted_password on auth.users
+  for each row execute function public.record_password_change();
+
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created after insert on auth.users
   for each row execute function public.handle_new_user();
@@ -514,6 +545,7 @@ alter table public.code_attempts    enable row level security;
 alter table public.recovery_codes   enable row level security;
 alter table public.password_requests enable row level security;
 alter table public.recovery_attempts enable row level security;
+alter table public.password_history enable row level security;
 alter table public.events           enable row level security;
 alter table public.assignments      enable row level security;
 alter table public.submissions      enable row level security;
@@ -629,6 +661,10 @@ begin
     'open_request', (select jsonb_build_object('subjects', to_jsonb(r.subjects), 'contact', r.contact, 'note', r.note, 'at', r.created_at)
                      from public.access_requests r where r.user_id = p.id and r.status = 'open' order by r.created_at desc limit 1),
     'has_recovery', exists (select 1 from public.recovery_codes r where r.user_id = p.id),
+    'must_change_pw', p.must_change_pw,
+    'temp_expired', p.must_change_pw and coalesce(p.temp_pw_until < now(), false),
+    'pw_requests', case when p.role in ('owner', 'admin', 'school_admin', 'teacher') then
+                     (select count(*) from public.password_requests w where w.status = 'open' and public.can_reset(w.user_id)) else 0 end,
     'recovery_at', (select r.created_at from public.recovery_codes r where r.user_id = p.id),
     'open_assignments', (select count(*) from public.assignments a join public.class_members m on m.class_id = a.class_id and m.student_id = p.id
                          where not exists (select 1 from public.submissions x where x.assignment_id = a.id and x.student_id = p.id)),
@@ -1098,7 +1134,7 @@ language sql stable security definer set search_path = public as $$
     'minutes_7d', st.minutes_7d, 'minutes_total', st.minutes_total, 'answers', st.answers, 'correct', st.correct,
     'views', st.views, 'logins', st.logins, 'exams', st.exams, 'last_active', st.last_active,
     'pending_code', exists (select 1 from public.access_codes c where c.for_user = p.id and not c.revoked and c.uses < c.max_uses),
-    'pw_request', (select jsonb_build_object('id', w.id, 'contact', w.contact, 'note', w.note, 'at', w.created_at)
+    'pw_request', (select jsonb_build_object('id', w.id, 'contact', w.contact, 'note', w.note, 'match', w.guess_match, 'at', w.created_at)
                    from public.password_requests w where w.user_id = p.id and w.status = 'open' order by w.created_at desc limit 1),
     'has_recovery', exists (select 1 from public.recovery_codes rc where rc.user_id = p.id),
     'request', (select jsonb_build_object('id', r.id, 'contact', r.contact, 'note', r.note, 'subjects', to_jsonb(r.subjects), 'at', r.created_at)
@@ -1363,8 +1399,81 @@ begin
   if not public.can_manage(p_user) then raise exception 'Not allowed'; end if;
   if length(coalesce(p_password, '')) < 6 then raise exception 'The password needs at least 6 characters.'; end if;
   update auth.users set encrypted_password = extensions.crypt(p_password, extensions.gen_salt('bf')), updated_at = now() where id = p_user;
+  update public.profiles set must_change_pw = false, temp_pw_until = null where id = p_user;
   update public.password_requests set status = 'done', handled_by = auth.uid(), handled_at = now() where user_id = p_user and status = 'open';
   if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id = $1' using p_user; end if;
+end $$;
+
+-- who may answer someone's password request: whoever manages them, or the teacher of a student who asked
+create or replace function public.can_reset(target uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select public.can_manage(target) or (public.my_role() is not null and exists (
+    select 1 from public.profiles t where t.id = target and t.role = 'student' and public.teaches_student(target)
+      and exists (select 1 from public.password_requests w where w.user_id = target and w.status = 'open')))
+$$;
+
+-- does a remembered password match the current one or an earlier one? (the password itself is never stored or shown)
+create or replace function public.password_guess(uid uuid, guess text) returns text
+language sql stable security definer set search_path = public, auth as $$
+  select case
+    when coalesce(guess, '') = '' then 'empty'
+    when exists (select 1 from auth.users u where u.id = uid and u.encrypted_password is not null and u.encrypted_password = extensions.crypt(guess, u.encrypted_password)) then 'current'
+    when exists (select 1 from public.password_history h where h.user_id = uid and h.hash = extensions.crypt(guess, h.hash)) then 'earlier'
+    else 'none' end
+$$;
+
+-- open password requests the caller can answer: students for their teachers, members for their school admin, everyone for the owner and admins
+create or replace function public.pw_requests_for_me() returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id', w.id, 'user_id', p.id, 'display_name', p.display_name, 'username', p.username, 'ref', p.ref,
+      'role', p.role, 'level', p.level, 'class_name', p.class_name, 'school', s.name, 'note', w.note, 'contact', w.contact, 'match', w.guess_match,
+      'at', w.created_at, 'has_recovery', exists (select 1 from public.recovery_codes rc where rc.user_id = p.id),
+      'classes', (select string_agg(c.name, ', ') from public.class_members m join public.classes c on c.id = m.class_id where m.student_id = p.id and c.teacher_id = auth.uid()))
+    order by w.created_at), '[]'::jsonb)
+  from public.password_requests w join public.profiles p on p.id = w.user_id left join public.schools s on s.id = p.school_id
+  where w.status = 'open' and public.can_reset(w.user_id)
+$$;
+
+-- owner and admins: every request, answered or not, and who answered
+create or replace function public.pw_requests_log() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_staff() then raise exception 'Not allowed'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id', w.id, 'display_name', p.display_name, 'username', p.username, 'role', p.role, 'school', s.name,
+      'match', w.guess_match, 'note', w.note, 'status', w.status, 'at', w.created_at, 'handled_at', w.handled_at,
+      'handled_by', (select username from public.profiles x where x.id = w.handled_by)) order by w.created_at desc)
+    from (select * from public.password_requests order by created_at desc limit 200) w join public.profiles p on p.id = w.user_id
+    left join public.schools s on s.id = p.school_id), '[]'::jsonb);
+end $$;
+
+-- a temporary password (8 digits) for someone who asked; valid for a few minutes, then they must choose their own
+create or replace function public.give_temp_password(p_user uuid) returns jsonb
+language plpgsql security definer set search_path = public, auth as $$
+declare pw text; mins int := greatest(public.setting_int('temp_password_minutes', 10), 1); t public.profiles; until timestamptz;
+begin
+  if not public.can_reset(p_user) then raise exception 'Not allowed'; end if;
+  select * into t from public.profiles where id = p_user;
+  select string_agg(substr('0123456789', 1 + (get_byte(x.b, i) % 10), 1), '' order by i) into pw
+    from (select extensions.gen_random_bytes(8) b) x, generate_series(0, 7) i;
+  until := now() + make_interval(mins => mins);
+  update auth.users set encrypted_password = extensions.crypt(pw, extensions.gen_salt('bf')), updated_at = now() where id = p_user;
+  update public.profiles set must_change_pw = true, temp_pw_until = until where id = p_user;
+  update public.password_requests set status = 'done', handled_by = auth.uid(), handled_at = now() where user_id = p_user and status = 'open';
+  if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id = $1' using p_user; end if;
+  return jsonb_build_object('password', pw, 'until', until, 'minutes', mins, 'username', t.username, 'display_name', t.display_name);
+end $$;
+
+-- the signed-in person chooses a new password (after a temporary one, which must not have run out)
+create or replace function public.set_my_password(p_password text) returns void
+language plpgsql security definer set search_path = public, auth as $$
+declare p public.profiles;
+begin
+  select * into p from public.profiles where id = auth.uid() and status = 'active';
+  if p.id is null then raise exception 'Not signed in'; end if;
+  if p.must_change_pw and p.temp_pw_until < now() then raise exception 'Your temporary password has run out. Please ask for a new one.'; end if;
+  if length(coalesce(p_password, '')) < 6 then raise exception 'The password needs at least 6 characters.'; end if;
+  update auth.users set encrypted_password = extensions.crypt(p_password, extensions.gen_salt('bf')), updated_at = now() where id = p.id;
+  update public.profiles set must_change_pw = false, temp_pw_until = null where id = p.id;
 end $$;
 
 -- close password requests without a reset (e.g. a request nobody recognises)
@@ -1373,7 +1482,7 @@ language plpgsql security definer set search_path = public as $$
 declare n int := 0; u uuid;
 begin
   foreach u in array coalesce(p_users, '{}') loop
-    if public.can_manage(u) then
+    if public.can_reset(u) then
       update public.password_requests set status = 'rejected', handled_by = auth.uid(), handled_at = now() where user_id = u and status = 'open';
       n := n + 1;
     end if;
@@ -1412,25 +1521,28 @@ begin
   end if;
   update auth.users set encrypted_password = extensions.crypt(p_password, extensions.gen_salt('bf')), updated_at = now() where id = u.id;
   delete from public.recovery_codes where user_id = u.id;   -- a code works once
+  update public.profiles set must_change_pw = false, temp_pw_until = null where id = u.id;
   insert into public.recovery_attempts (username, ok) values (un, true);
   update public.password_requests set status = 'done', handled_at = now() where user_id = u.id and status = 'open';
   if to_regclass('auth.sessions') is not null then execute 'delete from auth.sessions where user_id = $1' using u.id; end if;
   return 'ok';
 end $$;
 
--- forgotten password without a code: a request to the owner (and the school admin). Never says whether the username exists.
-create or replace function public.request_password_reset(p_username text, p_contact text, p_note text) returns void
+-- "I forgot my password": username + a password the person remembers (checked, never kept) + a note.
+-- Goes to their teacher, school admin and the owner. Never says whether the username exists.
+create or replace function public.request_password_reset(p_username text, p_guess text, p_note text, p_contact text default null) returns void
 language plpgsql security definer set search_path = public as $$
-declare u public.profiles; n int;
+declare u public.profiles; n int; m text;
 begin
   select * into u from public.profiles where username = lower(trim(coalesce(p_username, '')));
   if u.id is null then return; end if;
   select count(*) into n from public.password_requests where user_id = u.id and created_at > now() - interval '1 day';
   if n >= 3 then return; end if;
+  m := public.password_guess(u.id, p_guess);
   if exists (select 1 from public.password_requests where user_id = u.id and status = 'open') then
-    update public.password_requests set contact = left(p_contact, 80), note = left(p_note, 200), created_at = now() where user_id = u.id and status = 'open';
+    update public.password_requests set contact = left(p_contact, 80), note = left(p_note, 200), guess_match = m, created_at = now() where user_id = u.id and status = 'open';
   else
-    insert into public.password_requests (user_id, contact, note) values (u.id, left(p_contact, 80), left(p_note, 200));
+    insert into public.password_requests (user_id, contact, note, guess_match) values (u.id, left(p_contact, 80), left(p_note, 200), m);
   end if;
 end $$;
 
@@ -1527,4 +1639,6 @@ revoke execute on function public.answer_ok(public.questions, text, boolean) fro
 grant execute on function public.list_schools() to anon, authenticated;
 grant execute on function public.username_available(text) to anon, authenticated;
 grant execute on function public.reset_password_with_code(text, text, text) to anon, authenticated;
-grant execute on function public.request_password_reset(text, text, text) to anon, authenticated;
+grant execute on function public.request_password_reset(text, text, text, text) to anon, authenticated;
+revoke execute on function public.password_guess(uuid, text) from authenticated;
+revoke execute on function public.record_password_change() from authenticated;

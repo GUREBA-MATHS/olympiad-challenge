@@ -715,6 +715,16 @@ table.oc-t input[type=checkbox]{width:17px;height:17px}
 .oc-more{margin-top:18px;border-top:1px solid var(--line);padding-top:12px}
 .oc-more summary{cursor:pointer;font-weight:600;color:var(--brand2)}
 a.oc-pill{text-decoration:none}
+
+/* ---- exam review, mistakes, subject buttons */
+.oc-rev{margin:14px 0}
+.oc-revh{font-size:.9rem;padding:8px 12px;border-radius:10px 10px 0 0;border:1px solid var(--line);border-bottom:0;background:#f6f8f8}
+.oc-revh.bad{background:#fbe8e5;color:#7d2219;border-color:#f3c4bd}
+.oc-revh.blank{background:#fff4d6;color:#7a4b00;border-color:#f1dfb0}
+.oc-revh.ok{background:#e2f4e8;color:#1d5c33;border-color:#bfe3cb}
+.oc-rev article.q{margin-top:0;border-top-left-radius:0;border-top-right-radius:0}
+.qsubj{margin:12px 0 4px}
+.qsubj .seg{flex-wrap:wrap}
 </style>
 </head>
 <body>
@@ -1118,6 +1128,15 @@ window.__startQB = function () {
     return box;
   }
 
+  function quickSubj(fp) {
+    var cnt = $('#cnt'), host = cnt && cnt.closest('.row'); if (!host || SUBJECTS.length < 2) return;
+    var box = el('<div class="qsubj"><div class="lbl">Subject</div><div class="seg"></div></div>'), seg = $('.seg', box);
+    function draw() { var cur = F.subj.length === 1 ? F.subj[0] : (F.subj.length ? '*' : '');
+      seg.innerHTML = '<button type="button" class="btn sm' + (cur === '' ? ' on' : '') + '" data-v="">All</button>' + SUBJECTS.map(function (x) { return '<button type="button" class="btn sm' + (cur === x ? ' on' : '') + '" data-v="' + esc(x) + '">' + esc(x) + '</button>'; }).join(''); }
+    seg.addEventListener('click', function (e) { var b = e.target.closest('[data-v]'); if (!b) return; F.subj = b.dataset.v ? [b.dataset.v] : []; F.topic = []; F.sts = []; fp.fire(true); draw(); });
+    ['click', 'change'].forEach(function (t) { fp.addEventListener(t, function () { setTimeout(draw, 0); }); });
+    host.parentNode.insertBefore(box, host); draw();
+  }
   function FilterPanel(opts) {
     opts = opts || {};
     var panel = el('<aside class="card filters collapsed" aria-label="Filters"><div class="fhead"><h3>Filters</h3>' +
@@ -1444,12 +1463,12 @@ window.__startQB = function () {
       this.setup();
     },
     setup: function () {
-      page('<div class="setup"><div id="fp"></div><div class="setup-main"><div class="card"><h1>Practice</h1><p class="muted">Choose a subject and topics on the left, then start. You get instant feedback and a worked solution after every question. Your progress is saved on this device.</p>' +
+      page('<div class="setup"><div id="fp"></div><div class="setup-main"><div class="card"><h1>Practice</h1><p class="muted">Choose a subject and topics, then start. You get instant feedback and a worked solution after every question. Your answers are saved to your account.</p>' +
         '<div class="row" style="gap:18px;margin:18px 0"><div><div class="bigcount" id="cnt"></div><div class="muted small">questions selected</div></div><div class="muted small" id="desc" style="flex:1"></div></div>' +
         '<div class="lbl">Order</div><div class="seg" id="order"><button type="button" class="btn sm on" data-v="book">Book order</button><button type="button" class="btn sm" data-v="shuffle">Shuffled</button><button type="button" class="btn sm" data-v="easy">Easy → Hard</button></div>' +
         '<div class="row" style="margin-top:22px"><button type="button" class="btn primary lg" id="go">Start practice</button><button type="button" class="btn" id="mist"></button><button type="button" class="btn" id="saved"></button></div></div></div></div>');
       var order = 'book';
-      var fp = FilterPanel({ onChange: upd }); $('#fp').replaceWith(fp);
+      var fp = FilterPanel({ onChange: upd }); $('#fp').replaceWith(fp); quickSubj(fp);
       $$('#order .btn').forEach(function (b) { b.onclick = function () { order = b.dataset.v; $$('#order .btn').forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
       function upd() { var n = filtered().length; $('#cnt').textContent = n; $('#desc').textContent = describe(); $('#go').disabled = !n; }
       upd();
@@ -1524,7 +1543,7 @@ window.__startQB = function () {
       }
       seg('#num', [5, 10, 20, 30, 40, 50], num, String, function (v) { num = v; });
       seg('#tim', [0, 60, 90, 120, 180], tim, function (v) { return v ? (v / 60 % 1 ? v / 60 : v / 60) + ' min / question' : 'No limit'; }, function (v) { tim = v; });
-      var fp = FilterPanel({ mcqOnly: true, onChange: upd }); $('#fp').replaceWith(fp);
+      var fp = FilterPanel({ mcqOnly: true, onChange: upd }); $('#fp').replaceWith(fp); quickSubj(fp);
       function pool() { return filtered(null, function (q) { return q.mcq; }); }
       function upd() { var n = pool().length; $('#cnt').textContent = n; $('#desc').textContent = describe(); $('#go').disabled = !n; $('#prt').disabled = !n; }
       upd();
@@ -1669,7 +1688,7 @@ window.__startQB = function () {
         '<div class="row" style="margin-top:22px"><button type="button" class="btn primary lg" id="go">▶ Start presentation</button></div>' +
         '<p class="hint" style="margin-top:16px">During the presentation: <span class="kbd">←</span> <span class="kbd">→</span> move · <span class="kbd">Space</span> reveal answer · <span class="kbd">F</span> full screen · <span class="kbd">+</span> <span class="kbd">−</span> text size · <span class="kbd">T</span> timer · <span class="kbd">Esc</span> close. Click an option to mark the class vote.</p></div></div></div>');
       var src = Store.s.ws.length ? 'ws' : 'filter', ord = 'book';
-      var fp = FilterPanel({ onChange: upd }); $('#fp').replaceWith(fp);
+      var fp = FilterPanel({ onChange: upd }); $('#fp').replaceWith(fp); quickSubj(fp);
       function upd() {
         var n = filtered().length, w = Store.s.ws.length;
         $('#src').innerHTML = '<button type="button" class="btn sm' + (src === 'filter' ? ' on' : '') + '" data-v="filter">Current filter (' + n + ')</button><button type="button" class="btn sm' + (src === 'ws' ? ' on' : '') + '" data-v="ws"' + (w ? '' : ' disabled') + '>My worksheet selection (' + w + ')</button>';
@@ -1909,6 +1928,8 @@ window.__startQB = function () {
   window.GurebaQB.app = { Practice: Practice, Quiz: Quiz, QS: QS, BY_ID: BY_ID, SUBJECTS: SUBJECTS, go: go, toast: toast, mode: mode,
     route: function () { route(); }, drawNav: function () { drawNav(location.hash.replace(/^#\/?/, '').split('/')[0]); },
     setFilter: function (f) { F = Object.assign(F0(), f || {}); },
+    QCard: QCard, printIds: printIds,
+    setWorksheet: function (ids, title) { Store.s.ws = ids.slice(); WS.title = title || WS.title; WS.sub = ''; Store.save(); go('#/worksheet'); },
     startAssignment: function (ids, desc, asg, limit) { Quiz.s = { ids: ids, ans: {}, i: 0, t0: Date.now(), limit: limit || 0, desc: desc, asg: asg }; go('#/quiz/run'); } };
 
   /* ------------------------------------------------------------------ router & chrome */
@@ -2759,10 +2780,39 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     var max = Math.max.apply(null, P.daily.map(function (d) { return d.n; }).concat([1]));
     return '<div class="oc-bars two">' + P.daily.map(function (d) { return '<div style="height:' + Math.round(100 * d.n / max) + '%" title="' + fmtDate(d.day) + ': ' + d.n + ' answers, ' + d.c + ' right"><i style="height:' + pct(d.c, d.n) + '%"></i><span>' + fmtDate(d.day).slice(0, 5) + '</span></div>'; }).join('') + '</div><br>';
   }
-  function examsList(P) {
+  function examsList(P, own) {
     if (!P.exams.length) return '<p class="muted">No exams yet.</p>';
-    return '<div class="oc-tablewrap"><table class="oc-t"><thead><tr><th>When</th><th>Exam</th><th>Score</th><th>Answered</th><th>Time</th></tr></thead><tbody>' +
-      P.exams.map(function (e) { return '<tr><td>' + fmtDT(e.at) + '</td><td>' + (e.assignment ? '📝 ' : '') + esc(e.descr || '') + ' <span class="sub">' + esc(short(e.subject || '')) + '</span></td><td><b>' + e.correct + ' / ' + e.n + '</b> <span class="sub">' + pct(e.correct, e.n) + '%</span></td><td>' + e.answered + '</td><td>' + fmtMin(e.secs) + '</td></tr>'; }).join('') + '</tbody></table></div>';
+    return '<div class="oc-tablewrap"><table class="oc-t"><thead><tr><th>When</th><th>Exam</th><th>Score</th><th>Answered</th><th>Time</th>' + (own ? '<th></th>' : '') + '</tr></thead><tbody>' +
+      P.exams.map(function (e) { return '<tr><td>' + fmtDT(e.at) + '</td><td>' + (e.assignment ? '📝 ' : '') + esc(e.descr || '') + ' <span class="sub">' + esc(short(e.subject || '')) + '</span></td><td><b>' + e.correct + ' / ' + e.n + '</b> <span class="sub">' + pct(e.correct, e.n) + '%</span></td><td>' + e.answered + '</td><td>' + fmtMin(e.secs) + '</td>' +
+        (own ? '<td><a class="btn sm" href="#/exam/' + encodeURIComponent(e.at) + '">Review' + (e.n - e.correct ? ' · ' + (e.n - e.correct) + ' ✗' : '') + '</a></td>' : '') + '</tr>'; }).join('') + '</tbody></table></div>';
+  }
+  // practise a list, or put it on the worksheet (replacing it, after a second click) to print with or without answers
+  function wsButton(btn, ids, title) {
+    var S = window.GurebaQB.Store, A = app();
+    var put = function () { A.setWorksheet(ids, title); toast(plural(ids.length, 'question') + ' on your worksheet: choose the options and print'); };
+    if (!S.s.ws.length || S.s.ws.join() === ids.join()) btn.onclick = put; else confirmBtn(btn, 'Click again: this replaces your worksheet (' + S.s.ws.length + ')', put);
+  }
+  // the person's wrong answers (latest try wrong), by subject and topic
+  function mistakesBlock(P, sj) {
+    var A = app(), canWs = OC.can('ws');
+    var qs = P.retry.map(function (id) { return A.BY_ID.get(id); }).filter(function (q) { return q && (!sj || q.sj === sj); });
+    if (!qs.length) return { html: '<div class="oc-card section" id="mistakes"><h3>My mistakes</h3><p class="muted">No wrong answers to revisit' + (sj ? ' in ' + esc(sj) : '') + '. 👏</p></div>', wire: function () { } };
+    var groups = {}; qs.forEach(function (q) { var k = q.sj + '|' + q.t; (groups[k] = groups[k] || { sj: q.sj, t: q.t, l: [] }).l.push(q); });
+    var keys = Object.keys(groups).sort(function (a, b) { return groups[b].l.length - groups[a].l.length; });
+    var html = '<div class="oc-card section" id="mistakes"><h3>My mistakes · ' + plural(qs.length, 'question') + (sj ? ' in ' + esc(short(sj)) : '') + '</h3>' +
+      '<p class="oc-small">Questions whose latest answer was wrong, from practice, exams and assignments. Practise them again' + (canWs ? ', or print them on a worksheet to study at home' : '') + '. A question leaves this list when you answer it right.</p>' +
+      '<div class="oc-tools"><button type="button" class="btn primary" data-mall>Practise all ' + qs.length + '</button>' + (canWs ? '<button type="button" class="btn" data-mws>🖨 All on a worksheet</button>' : '') + '</div>' +
+      '<div class="oc-tablewrap"><table class="oc-t"><thead><tr><th>Topic</th><th>Wrong</th><th></th></tr></thead><tbody>' +
+      keys.map(function (k, i) { var g = groups[k]; return '<tr><td>' + subjTag(g.sj) + ' <b>' + esc(g.t) + '</b><div class="sub">' + esc(Array.from(new Set(g.l.map(function (q) { return q.st; }).filter(Boolean))).join(' · ')) + '</div></td><td>' + g.l.length + '</td>' +
+        '<td><button type="button" class="btn sm" data-mp="' + i + '">Practise</button>' + (canWs ? ' <button type="button" class="btn sm" data-mw="' + i + '">🖨 Worksheet</button>' : '') + '</td></tr>'; }).join('') + '</tbody></table></div></div>';
+    return { html: html, wire: function (box) {
+      var ids = function (l) { return l.map(function (q) { return q.id; }); };
+      $('[data-mall]', box).onclick = function () { A.Practice.start(qs, 'My mistakes'); };
+      if (canWs) wsButton($('[data-mws]', box), ids(qs), 'My mistakes' + (sj ? ' · ' + sj : ''));
+      keys.forEach(function (k, i) { var g = groups[k];
+        $('[data-mp="' + i + '"]', box).onclick = function () { A.Practice.start(g.l, 'My mistakes · ' + g.t); };
+        if (canWs) wsButton($('[data-mw="' + i + '"]', box), ids(g.l), 'My mistakes · ' + g.t); });
+    } };
   }
   function topicLists(P, sjs) {
     var miss = P.topics.filter(function (t) { return sjs.indexOf(t.subject) >= 0 && !t.tried; });
@@ -2794,11 +2844,12 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           }).join('') + '</tbody></table></div><p class="oc-small">An assignment is one timed attempt, handed in when you finish. Your teacher sees your result.</p></div>' : '') +
         '<nav class="oc-subnav">' + order.map(function (s) { var x = P.subjects.find(function (y) { return y.subject === s; }); return '<a href="#/progress/' + encodeURIComponent(s) + '"' + (s === sj ? ' class="on"' : '') + '>' + (SUBJ_ICON[s] || '') + ' ' + esc(short(s)) + (x && x.tried ? ' <span class="sub">' + pct(x.tried, x.total) + '%</span>' : '') + '</a>'; }).join('') + '</nav>' +
         (sj ? subjSummary(P, sj, sectionOf(sj)) + '<div id="oc-tt">' + topicTable(P, sj, { practise: true }) + '</div>' : '') +
-        topicLists(P, sj ? [sj] : order) +
+        topicLists(P, sj ? [sj] : order) + '<div id="oc-mist"></div>' +
         '<div class="oc-cards"><div class="oc-card"><h3>Answers per day</h3>' + daily(P) + '<div class="legend small"><span><i style="background:var(--teal)"></i>answers</span> <span><i style="background:var(--ok)"></i>right</span></div></div>' +
         '<div class="oc-card"><h3>Next steps</h3><div class="row" style="flex-wrap:wrap;gap:8px"><button type="button" class="btn primary" data-retry' + (P.retry.length ? '' : ' disabled') + '>Practise my mistakes (' + P.retry.length + ')</button>' +
         '<button type="button" class="btn" data-new>Questions I have not tried</button><button type="button" class="btn" data-saved>Saved questions</button></div></div></div>' +
-        '<div class="oc-card section"><h3>Exams</h3>' + examsList(P) + '</div>';
+        '<div class="oc-card section"><h3>Exams</h3><p class="oc-small">Open <b>Review</b> to see every question again: your answer, the right answer, the topic and the solution.</p>' + examsList(P, true) + '</div>';
+      var mb = mistakesBlock(P, sj); $('#oc-mist').innerHTML = mb.html; mb.wire($('#oc-mist'));
       wireTopics($('#oc-tt') || box, function () { return sj; });
       box.addEventListener('click', function (e) {
         var b = e.target.closest('[data-pts]'); if (b) practiseTopic(b.dataset.pts, b.dataset.pt2);
@@ -2815,6 +2866,46 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         });
       });
     }).catch(function (e) { $('#oc-pg').innerHTML = errBox(e); });
+  };
+
+  /* ------------------------------------------------------------------ Exam review (own exams) */
+  OC.views.exam = function (args) {
+    var at = decodeURIComponent((args || [])[0] || ''), A = app();
+    page('<div class="oc-page"><p><a href="#/progress">← My progress</a></p><div id="oc-ex">' + spin() + '</div></div>');
+    if (!A) { $('#oc-ex').innerHTML = '<p class="muted">Open the question bank first.</p>'; return; }
+    Promise.all([
+      OC.sb.from('exams').select('*').eq('user_id', OC.user.id).eq('at', at),
+      OC.sb.from('attempts').select('qid,choice,ok').eq('user_id', OC.user.id).eq('at', at)
+    ]).then(function (r) {
+      if (r[0].error) throw r[0].error; if (r[1].error) throw r[1].error;
+      var e = (r[0].data || [])[0]; if (!e) { $('#oc-ex').innerHTML = '<p class="muted">This exam was not found.</p>'; return; }
+      var ans = {}; (r[1].data || []).forEach(function (a) { ans[a.qid] = a; });
+      var items = (e.qids || []).map(function (id, i) { var a = ans[id]; return { id: id, n: i + 1, q: A.BY_ID.get(id), a: a, st: a ? (a.ok ? 'ok' : 'bad') : 'blank' }; });
+      var wrong = items.filter(function (x) { return x.st !== 'ok'; }), canWs = OC.can('ws'), show = 'wrong';
+      var box = $('#oc-ex');
+      box.innerHTML = '<h1>' + (e.assignment_id ? '📝 ' : '') + esc(e.descr || 'Exam') + '</h1><p class="muted">' + fmtDT(e.at) + ' · ' + esc(e.subject || '') + '</p>' +
+        '<div class="oc-kpis">' + kpi(e.correct + ' / ' + e.n, 'score · ' + pct(e.correct, e.n) + '%') + kpi(items.filter(function (x) { return x.st === 'bad'; }).length, 'wrong', true) + kpi(items.filter(function (x) { return x.st === 'blank'; }).length, 'not answered') + kpi(fmtMin(e.secs), 'time') + '</div>' +
+        '<div class="oc-tools">' + (wrong.length ? '<button type="button" class="btn primary" data-pw>Practise the ' + wrong.length + ' I missed</button>' + (canWs ? '<button type="button" class="btn" data-ww>🖨 Put them on a worksheet</button>' : '') : '') +
+        '<span style="flex:1"></span><span class="seg"><button type="button" class="btn sm on" data-show="wrong">Missed (' + wrong.length + ')</button><button type="button" class="btn sm" data-show="all">All (' + items.length + ')</button></span></div><div data-list></div>';
+      var draw = function () {
+        var L = $('[data-list]', box); L.innerHTML = '';
+        var list = (show === 'wrong' ? wrong : items).slice().sort(function (a, b) { var o = { bad: 0, blank: 1, ok: 2 }; return o[a.st] - o[b.st] || a.n - b.n; });
+        if (!list.length) { L.innerHTML = '<p class="muted">Nothing missed. 🎉</p>'; return; }
+        list.forEach(function (x) {
+          var q = x.q, head = '<div class="oc-revh ' + x.st + '"><b>' + x.n + '.</b> ' + (x.st === 'ok' ? '✓ Right' : x.st === 'bad' ? '✗ Your answer: ' + esc(x.a.choice || '—') : '– Not answered') +
+            (q ? ' · Right answer: <b>' + esc(q.a) + '</b> · ' + esc(q.t || '') + (q.st ? ' › ' + esc(q.st) : '') : '') + '</div>';
+          var wrap = el('<div class="oc-rev">' + head + '</div>');
+          if (q) wrap.appendChild(A.QCard(q, { interactive: false })); else wrap.insertAdjacentHTML('beforeend', '<p class="muted">This question is not open to your account now.</p>');
+          L.appendChild(wrap);
+        });
+        if (window.GurebaQB.fitAll) window.GurebaQB.fitAll(L);
+      };
+      $$('[data-show]', box).forEach(function (b) { b.onclick = function () { show = b.dataset.show; $$('[data-show]', box).forEach(function (x) { x.classList.toggle('on', x === b); }); draw(); }; });
+      var wq = wrong.map(function (x) { return x.q; }).filter(Boolean);
+      if ($('[data-pw]', box)) $('[data-pw]', box).onclick = function () { if (!wq.length) { toast('Those questions are not open to you now'); return; } A.Practice.start(wq, 'Missed in: ' + (e.descr || 'exam')); };
+      if ($('[data-ww]', box)) wsButton($('[data-ww]', box), wq.map(function (q) { return q.id; }), 'Missed in: ' + (e.descr || 'exam'));
+      draw();
+    }).catch(function (er) { $('#oc-ex').innerHTML = errBox(er); });
   };
 
   /* ------------------------------------------------------------------ people table (admin, school) */
